@@ -5,6 +5,21 @@ import decoupler
 import numpy as np
 import pandas as pd
 
+# decoupler 2.x stores the number of cells per pseudo-bulk sample in
+# obs["psbulk_cells"]; 1.x called it "psbulk_n_cells". The outputs keep the
+# 1.x name so existing factor fields and workflows keep working.
+N_CELLS_COL = "psbulk_cells"
+N_CELLS_COL_V1 = "psbulk_n_cells"
+
+
+def _not_none(**kwargs):
+    """Keep only the arguments that were set, so decoupler defaults apply.
+
+    >>> _not_none(a=1, b=None)
+    {'a': 1}
+    """
+    return {key: value for key, value in kwargs.items() if value is not None}
+
 
 def get_pseudobulk(
     adata,
@@ -15,24 +30,31 @@ def get_pseudobulk(
     min_cells=10,
     min_counts=1000,
     use_raw=False,
+    skip_checks=False,
 ):
     """
     >>> import scanpy as sc
     >>> adata = sc.datasets.pbmc68k_reduced()
     >>> adata.X = abs(adata.X).astype(int)
     >>> pseudobulk = get_pseudobulk(adata, "bulk_labels", "louvain")
+    >>> "psbulk_cells" in pseudobulk.obs.columns
+    True
     """
 
-    return decoupler.get_pseudobulk(
+    pdata = decoupler.pp.pseudobulk(
         adata,
         sample_col=sample_col,
         groups_col=groups_col,
         layer=layer,
         mode=mode,
-        use_raw=use_raw,
-        min_cells=min_cells,
-        min_counts=min_counts,
+        raw=use_raw,
+        skip_checks=skip_checks,
     )
+    # 2.x no longer filters samples inside pseudobulk().
+    decoupler.pp.filter_samples(
+        pdata, **_not_none(min_cells=min_cells, min_counts=min_counts)
+    )
+    return pdata
 
 
 def create_pseudo_replicates(adata, sample_key, num_replicates, seed=None):
@@ -83,7 +105,7 @@ def create_pseudo_replicates(adata, sample_key, num_replicates, seed=None):
             end_idx = start_idx + replicate_size
             replicate_indices = sample_indices[start_idx:end_idx]
             adata.obs.loc[replicate_indices, new_sample_key] = (
-                adata.obs.loc[replicate_indices, new_sample_key] + f"_rep{i+1}"
+                adata.obs.loc[replicate_indices, new_sample_key] + f"_rep{i + 1}"
             )
 
     return adata
@@ -265,8 +287,11 @@ def plot_pseudobulk_samples(
     ...                         groupby=["bulk_labels", "louvain"],
     ...                         figsize=(10, 10))
     """
-    fig = decoupler.plot_psbulk_samples(
-        pseudobulk_data, groupby=groupby, figsize=figsize, return_fig=True
+    fig = decoupler.pl.filter_samples(
+        pseudobulk_data,
+        groupby=groupby,
+        figsize=tuple(figsize),
+        return_fig=True,
     )
     if save_path:
         fig.savefig(f"{save_path}/pseudobulk_samples.png")
@@ -280,6 +305,7 @@ def plot_filter_by_expr(
     min_count=None,
     min_total_count=None,
     save_path=None,
+    figsize=(10, 10),
 ):
     """
     >>> import scanpy as sc
@@ -289,11 +315,11 @@ def plot_filter_by_expr(
     >>> plot_filter_by_expr(pseudobulk, group="bulk_labels",
     ...                     min_count=10, min_total_count=200)
     """
-    fig = decoupler.plot_filter_by_expr(
+    fig = decoupler.pl.filter_by_expr(
         pseudobulk_data,
         group=group,
-        min_count=min_count,
-        min_total_count=min_total_count,
+        **_not_none(min_count=min_count, min_total_count=min_total_count),
+        figsize=tuple(figsize),
         return_fig=True,
     )
     if save_path:
@@ -311,8 +337,10 @@ def filter_by_expr(pdata, min_count=None, min_total_count=None):
     >>> pdata_filt = filter_by_expr(pseudobulk,
     ...                             min_count=10, min_total_count=200)
     """
-    genes = decoupler.filter_by_expr(
-        pdata, min_count=min_count, min_total_count=min_total_count
+    genes = decoupler.pp.filter_by_expr(
+        pdata,
+        **_not_none(min_count=min_count, min_total_count=min_total_count),
+        inplace=False,
     )
     return pdata[:, genes].copy()
 
@@ -325,7 +353,8 @@ def check_fields(fields, adata, obs=True, context=None):
     """
 
     # Fields that will be created during the pseudobulking process
-    pseudobulk_generated_fields = ['psbulk_n_cells', 'psbulk_counts']
+    pseudobulk_generated_fields = [N_CELLS_COL, N_CELLS_COL_V1,
+                                   'psbulk_counts']
 
     # Filter out the pseudobulk-generated fields from checking
     fields_to_check = [field for field in fields
@@ -387,6 +416,7 @@ def main(args):
         use_raw=args.use_raw,
         min_cells=args.min_cells,
         min_counts=args.min_counts,
+        skip_checks=args.skip_checks,
     )
 
     print("Created pseudo-bulk AnnData, checking if fields still make sense.")
@@ -418,6 +448,12 @@ def main(args):
         min_count=args.min_counts,
         min_total_count=args.min_total_counts,
         save_path=args.save_path,
+        figsize=args.plot_filtering_figsize,
+    )
+
+    # Keep the 1.x column name in all outputs (see N_CELLS_COL_V1).
+    pseudobulk_data.obs = pseudobulk_data.obs.rename(
+        columns={N_CELLS_COL: N_CELLS_COL_V1}
     )
 
     # Filter by expression if enabled
@@ -685,6 +721,13 @@ if __name__ == "__main__":
         action="store_true",
         default=False,
         help="Whether to use the raw part of the AnnData object",
+    )
+    parser.add_argument(
+        "--skip_checks",
+        action="store_true",
+        default=False,
+        help="Do not check that the input holds non-negative integer counts "
+        "(needed for e.g. fractional counts from Alevin)",
     )
     # add argument for min_cells
     parser.add_argument(
