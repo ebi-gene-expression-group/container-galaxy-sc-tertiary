@@ -41,13 +41,17 @@ def get_pseudobulk(
     True
     """
 
+    if use_raw:
+        # 2.x takes the counts from .raw but the gene metadata from .var, which
+        # fails when .raw has genes that .var does not (e.g. after HVG
+        # selection), so build the AnnData from .raw first.
+        adata = adata.raw.to_adata()
     pdata = decoupler.pp.pseudobulk(
         adata,
         sample_col=sample_col,
         groups_col=groups_col,
         layer=layer,
         mode=mode,
-        raw=use_raw,
         skip_checks=skip_checks,
     )
     # 2.x no longer filters samples inside pseudobulk().

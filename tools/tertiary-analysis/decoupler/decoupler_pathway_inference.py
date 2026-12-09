@@ -3,7 +3,44 @@ import argparse
 
 import anndata as ad
 import decoupler as dc
+import numpy as np
 import pandas as pd
+
+
+def working_anndata(adata, use_raw=False):
+    """Copy of the expression data without empty observations.
+
+    decoupler 2.x drops observations without any non-zero value and then
+    returns a new object instead of writing into the input, and consensus
+    combines every score_* entry already present in obsm. Running the methods
+    on this minimal copy avoids both; the scores are copied back afterwards.
+
+    >>> import numpy as np
+    >>> adata = ad.AnnData(X=np.array([[0.0, 0.0], [1.0, 2.0]]))
+    >>> work = working_anndata(adata)
+    1 observations without counts get NaN scores
+    >>> work.n_obs, len(work.obsm)
+    (1, 0)
+    """
+    src = adata.raw if use_raw else adata
+    nonzero = np.asarray((src.X != 0).sum(axis=1)).ravel() > 0
+    if not nonzero.all():
+        print(f"{int((~nonzero).sum())} observations without counts get NaN scores")
+    return ad.AnnData(
+        X=src.X[nonzero],
+        obs=pd.DataFrame(index=adata.obs_names[nonzero]),
+        var=pd.DataFrame(index=src.var_names),
+    )
+
+
+def copy_scores_back(work, adata):
+    """Copy score_* / padj_* entries to adata, NaN for dropped observations."""
+    for key in work.obsm:
+        if key.startswith(("score_", "padj_")):
+            adata.obsm[key] = (
+                work.obsm[key].reindex(adata.obs_names).rename_axis(None)
+            )
+
 
 # define arguments for the script
 parser = argparse.ArgumentParser()
@@ -179,17 +216,15 @@ else:
 # 1.x run_consensus combined ulm, mlm and the normalised weighted sum; in 2.x
 # that is decouple() with waggr(fun="wsum") and cons=True.
 method_kwargs = dict(tmin=args.min_n, verbose=True)
+data = adata
 if input_type == "AnnData":
-    method_kwargs["raw"] = args.use_raw
+    data = working_anndata(adata, use_raw=args.use_raw)
 
 if args.method in ("mlm", "ulm"):
-    res = getattr(dc.mt, args.method)(data=adata, net=network, **method_kwargs)
-    if isinstance(res, ad.AnnData):
-        # 2.x returns a copy without the observations that had no data
-        adata = res
+    res = getattr(dc.mt, args.method)(data=data, net=network, **method_kwargs)
 elif args.method == "consensus":
     res = dc.mt.decouple(
-        data=adata,
+        data=data,
         net=network,
         methods=["ulm", "mlm", "waggr"],
         args={"waggr": {"fun": "wsum"}},
@@ -200,6 +235,9 @@ elif args.method == "consensus":
         res = res["score_consensus"], res["padj_consensus"]
 else:
     raise ValueError(f"Unknown method {args.method}")
+
+if input_type == "AnnData":
+    copy_scores_back(data, adata)
 
 # 2.x stores scores in obsm["score_<method>"] and p-values in
 # obsm["padj_<method>"] (1.x: <method>_estimate / <method>_pvals). The p-values

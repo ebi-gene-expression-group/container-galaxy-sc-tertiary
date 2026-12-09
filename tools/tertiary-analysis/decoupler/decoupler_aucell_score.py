@@ -3,6 +3,7 @@ import argparse
 import anndata
 import decoupler as dc
 import numba as nb
+import numpy as np
 import pandas as pd
 
 
@@ -73,6 +74,41 @@ def read_gmt_long(gmt_file):
     )
 
 
+def working_anndata(adata, use_raw=False):
+    """Copy of the expression data without empty observations.
+
+    decoupler 2.x drops observations without any non-zero value and then
+    returns a new object instead of writing into the input, and consensus
+    combines every score_* entry already present in obsm. Running the methods
+    on this minimal copy avoids both; the scores are copied back afterwards.
+
+    >>> import numpy as np
+    >>> adata = anndata.AnnData(X=np.array([[0.0, 0.0], [1.0, 2.0]]))
+    >>> work = working_anndata(adata)
+    1 observations without counts get NaN scores
+    >>> work.n_obs, len(work.obsm)
+    (1, 0)
+    """
+    src = adata.raw if use_raw else adata
+    nonzero = np.asarray((src.X != 0).sum(axis=1)).ravel() > 0
+    if not nonzero.all():
+        print(f"{int((~nonzero).sum())} observations without counts get NaN scores")
+    return anndata.AnnData(
+        X=src.X[nonzero],
+        obs=pd.DataFrame(index=adata.obs_names[nonzero]),
+        var=pd.DataFrame(index=src.var_names),
+    )
+
+
+def copy_scores_back(work, adata):
+    """Copy score_* / padj_* entries to adata, NaN for dropped observations."""
+    for key in work.obsm:
+        if key.startswith(("score_", "padj_")):
+            adata.obsm[key] = (
+                work.obsm[key].reindex(adata.obs_names).rename_axis(None)
+            )
+
+
 def score_genes_aucell_mt(
     adata: anndata.AnnData,
     gene_set_gene: pd.DataFrame,
@@ -138,12 +174,9 @@ def score_genes_aucell_mt(
     # run decoupler's aucell; 2.x expects source/target network columns and
     # stores the scores in obsm["score_aucell"] (1.x: "aucell_estimate")
     net = gene_set_gene.rename(columns={"gene_set": "source", "gene": "target"})
-    dc.mt.aucell(
-        adata,
-        net=net[["source", "target"]],
-        raw=use_raw,
-        tmin=min_n_genes,
-    )
+    work = working_anndata(adata, use_raw=use_raw)
+    dc.mt.aucell(work, net=net[["source", "target"]], tmin=min_n_genes)
+    copy_scores_back(work, adata)
     for gs in gene_set_gene.gene_set.unique():
         if gs in adata.obsm["score_aucell"].keys():
             adata.obs[f"AUCell_{gs}"] = adata.obsm["score_aucell"][gs]
