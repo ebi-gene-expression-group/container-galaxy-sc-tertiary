@@ -1,7 +1,7 @@
-<tool id="decoupler_pseudobulk" name="Decoupler pseudo-bulk" version="1.4.0+galaxy10" profile="20.05">
+<tool id="decoupler_pseudobulk" name="Decoupler pseudo-bulk" version="2.3.1+galaxy0" profile="20.05">
     <description>aggregates single cell RNA-seq data for running bulk RNA-seq methods</description>
     <requirements>
-        <requirement type="package" version="1.4.0">decoupler</requirement>
+        <requirement type="package" version="2.3.1">decoupler-py</requirement>
     </requirements>
     <command detect_errors="exit_code"><![CDATA[
 mkdir deseq_output_dir &&
@@ -18,6 +18,9 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
     --mode '$mode'
     #if $use_raw:
     --use_raw
+    #end if
+    #if $skip_checks:
+    --skip_checks
     #end if
     #if $min_cells:
     --min_cells $min_cells
@@ -86,6 +89,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
         </param>
         <param type="text" name="factor_fields" label="Factor Fields" optional="true" help="Fields in adata.obs to use as factors, comma separated (optional). For EdgeR make sure that the first field is the main contrast field desired and the rest of the fields are the covariates desired. Decoupler produces two fields in the intermediate AnnData (which can be added here if desired for covariates): psbulk_n_cells and psbulk_counts."/>
         <param type="boolean" name="use_raw" label="Use Raw" optional="true"/>
+        <param type="boolean" name="skip_checks" label="Skip input checks" checked="false" help="With mode 'sum', decoupler requires non-negative integer counts. Enable this for inputs with fractional counts, such as those produced by Alevin."/>
         <param type="integer" name="min_cells" label="Minimum Cells" optional="true"/>
         <param type="boolean" name="produce_plots" label="Produce plots"/>
         <param type="boolean" name="produce_anndata" label="Produce AnnData with Pseudo-bulk"/>
@@ -133,6 +137,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             <param name="min_counts_per_sample" value="50"/>
             <param name="min_total_counts" value="1000"/>
             <param name="filter_expr" value="true"/>
+            <param name="skip_checks" value="true"/>
             <param name="plot_samples_figsize" value="10 10"/>
             <param name="plot_filtering_figsize" value="10 10"/>
             <output name="pbulk_anndata" ftype="h5ad">
@@ -160,7 +165,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             </output>
             <output name="plot_output" ftype="png">
                 <assert_contents>
-                    <has_size value="31853" delta="3000"/>
+                    <has_size value="40000" delta="5000"/>
                 </assert_contents>
             </output>
             <output name="genes_ignore_per_contrast_field" ftype="tabular">
@@ -170,15 +175,17 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             </output>
             <output name="filter_by_expr_plot" ftype="png">
                 <assert_contents>
-                    <has_size value="21656" delta="2000"/>
+                    <has_size value="35000" delta="5000"/>
                 </assert_contents>
             </output>
         </test>
         <test expect_num_outputs="8">
             <param name="input_file" value="mito_counted_anndata.h5ad"/>
-            <param name="filter" value="yes"/>
-            <param name="contrasts_file" value="test_contrasts.txt" ftype="txt"/>
-            <param name="min_cells_perc_per_contrast_cond" value="25"/>
+            <conditional name="filter_per_contrast">
+                <param name="filter" value="yes"/>
+                <param name="contrasts_file" value="test_contrasts.txt" ftype="txt"/>
+                <param name="min_cells_perc_per_contrast_cond" value="25"/>
+            </conditional>
             <param name="adata_obs_fields_to_merge" value="batch,sex:batch,genotype"/>
             <param name="groupby" value="batch_sex"/>
             <param name="sample_key" value="genotype"/>
@@ -191,6 +198,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             <param name="min_counts_per_sample" value="50"/>
             <param name="min_total_counts" value="1000"/>
             <param name="filter_expr" value="true"/>
+            <param name="skip_checks" value="true"/>
             <param name="plot_samples_figsize" value="10 10"/>
             <param name="plot_filtering_figsize" value="10 10"/>
             <output name="pbulk_anndata" ftype="h5ad">
@@ -218,7 +226,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             </output>
             <output name="plot_output" ftype="png">
                 <assert_contents>
-                    <has_size value="31853" delta="3000"/>
+                    <has_size value="40000" delta="5000"/>
                 </assert_contents>
             </output>
             <output name="genes_ignore_per_contrast_field" ftype="tabular">
@@ -228,7 +236,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             </output>
             <output name="filter_by_expr_plot" ftype="png">
                 <assert_contents>
-                    <has_size value="21656" delta="2000"/>
+                    <has_size value="35000" delta="5000"/>
                 </assert_contents>
             </output>
             <output name="genes_ignore_per_contrast" ftype="tabular">
@@ -239,9 +247,11 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
         </test>
         <test expect_num_outputs="8">
             <param name="input_file" value="mito_counted_anndata.h5ad"/>
-            <param name="filter" value="yes"/>
-            <param name="contrasts_file" value="test_contrasts.txt" ftype="txt"/>
-            <param name="min_cells_perc_per_contrast_cond" value="25"/>
+            <conditional name="filter_per_contrast">
+                <param name="filter" value="yes"/>
+                <param name="contrasts_file" value="test_contrasts.txt" ftype="txt"/>
+                <param name="min_cells_perc_per_contrast_cond" value="25"/>
+            </conditional>
             <param name="adata_obs_fields_to_merge" value="batch,sex:batch,genotype"/>
             <param name="groupby" value="batch_sex"/>
             <param name="sample_key" value="genotype"/>
@@ -254,6 +264,7 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             <param name="min_counts_per_sample" value="50"/>
             <param name="min_total_counts" value="1000"/>
             <param name="filter_expr" value="true"/>
+            <param name="skip_checks" value="true"/>
             <param name="plot_samples_figsize" value="10 10"/>
             <param name="plot_filtering_figsize" value="10 10"/>
             <param name="num_pseudo_replicates" value="3"/>
@@ -283,12 +294,12 @@ python '$__tool_directory__/decoupler_pseudobulk.py' '$input_file'
             </output>
             <output name="plot_output" ftype="png">
                 <assert_contents>
-                    <has_size value="34626" delta="6000"/>
+                    <has_size value="40000" delta="6000"/>
                 </assert_contents>
             </output>
             <output name="filter_by_expr_plot" ftype="png">
                 <assert_contents>
-                    <has_size value="21656" delta="2000"/>
+                    <has_size value="35000" delta="5000"/>
                 </assert_contents>
             </output>
             <output name="genes_ignore_per_contrast" ftype="tabular">

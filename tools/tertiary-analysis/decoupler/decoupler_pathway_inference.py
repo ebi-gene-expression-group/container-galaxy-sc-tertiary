@@ -3,7 +3,44 @@ import argparse
 
 import anndata as ad
 import decoupler as dc
+import numpy as np
 import pandas as pd
+
+
+def working_anndata(adata, use_raw=False):
+    """Copy of the expression data without empty observations.
+
+    decoupler 2.x drops observations without any non-zero value and then
+    returns a new object instead of writing into the input, and consensus
+    combines every score_* entry already present in obsm. Running the methods
+    on this minimal copy avoids both; the scores are copied back afterwards.
+
+    >>> import numpy as np
+    >>> adata = ad.AnnData(X=np.array([[0.0, 0.0], [1.0, 2.0]]))
+    >>> work = working_anndata(adata)
+    1 observations without counts get NaN scores
+    >>> work.n_obs, len(work.obsm)
+    (1, 0)
+    """
+    src = adata.raw if use_raw else adata
+    nonzero = np.asarray((src.X != 0).sum(axis=1)).ravel() > 0
+    if not nonzero.all():
+        print(f"{int((~nonzero).sum())} observations without counts get NaN scores")
+    return ad.AnnData(
+        X=src.X[nonzero],
+        obs=pd.DataFrame(index=adata.obs_names[nonzero]),
+        var=pd.DataFrame(index=src.var_names),
+    )
+
+
+def copy_scores_back(work, adata):
+    """Copy score_* / padj_* entries to adata, NaN for dropped observations."""
+    for key in work.obsm:
+        if key.startswith(("score_", "padj_")):
+            adata.obsm[key] = (
+                work.obsm[key].reindex(adata.obs_names).rename_axis(None)
+            )
+
 
 # define arguments for the script
 parser = argparse.ArgumentParser()
@@ -141,7 +178,11 @@ if (
         "Source, target, and weight columns are not present in the network"
     )
 
-print(type(args.min_n))
+# decoupler 2.x expects the network columns to be called source, target and
+# weight.
+network = network[[args.source, args.target, args.weight]].rename(
+    columns={args.source: "source", args.target: "target", args.weight: "weight"}
+)
 
 if input_type == "AnnData":
     # read in the AnnData input file
@@ -151,6 +192,13 @@ if input_type == "AnnData":
         # Storing index in a column called 'index_bak'
         adata.var['index_bak'] = adata.var.index
         adata.var.set_index(args.var_gene_symbols_field, inplace=True)
+        # 2.x refuses repeated feature names; keep the first gene of each
+        # symbol under its name (the others get a "-1", "-2" suffix).
+        n_dup = int(adata.var_names.duplicated().sum())
+        if n_dup:
+            print(f"{n_dup} repeated gene symbols made unique")
+            adata.var_names = adata.var_names.astype(str)
+            adata.var_names_make_unique()
 else:
     # read in the matrix input file, genes in rows and columns for stats
     adata = pd.read_csv(args.input, sep="\t", index_col=0)
@@ -165,66 +213,61 @@ else:
 
     adata = adata[[args.stat]].T
 
-if args.method == "mlm":
-    res = dc.run_mlm(
-        mat=adata,
-        net=network,
-        source=args.source,
-        target=args.target,
-        weight=args.weight,
-        verbose=True,
-        min_n=args.min_n,
-        use_raw=args.use_raw,
-    )
+# 1.x run_consensus combined ulm, mlm and the normalised weighted sum; in 2.x
+# that is decouple() with waggr(fun="wsum") and cons=True.
+method_kwargs = dict(tmin=args.min_n, verbose=True)
+data = adata
+if input_type == "AnnData":
+    data = working_anndata(adata, use_raw=args.use_raw)
 
-elif args.method == "ulm":
-    res = dc.run_ulm(
-        mat=adata,
-        net=network,
-        source=args.source,
-        target=args.target,
-        weight=args.weight,
-        verbose=True,
-        min_n=args.min_n,
-        use_raw=args.use_raw,
-    )
+if args.method in ("mlm", "ulm"):
+    res = getattr(dc.mt, args.method)(data=data, net=network, **method_kwargs)
 elif args.method == "consensus":
-    res = dc.run_consensus(
-        mat=adata,
+    res = dc.mt.decouple(
+        data=data,
         net=network,
-        source=args.source,
-        target=args.target,
-        weight=args.weight,
-        verbose=True,
-        min_n=args.min_n,
-        use_raw=args.use_raw,
+        methods=["ulm", "mlm", "waggr"],
+        args={"waggr": {"fun": "wsum"}},
+        cons=True,
+        **method_kwargs,
     )
+    if isinstance(res, dict):
+        res = res["score_consensus"], res["padj_consensus"]
+else:
+    raise ValueError(f"Unknown method {args.method}")
+
+if input_type == "AnnData":
+    copy_scores_back(data, adata)
+
+# 2.x stores scores in obsm["score_<method>"] and p-values in
+# obsm["padj_<method>"] (1.x: <method>_estimate / <method>_pvals). The p-values
+# are FDR-adjusted for ulm and consensus, but stay unadjusted for mlm.
+score_key = f"score_{args.method}"
+padj_key = f"padj_{args.method}"
+pval_col = f"{args.method}_pvals" if args.method == "mlm" else f"{args.method}_padj"
 
 if args.output is not None:
-    # write adata.obsm[mlm_key] and adata.obsm[mlm_pvals_key] to the
-    # output network files
     if input_type == "AnnData":
         combined_df = pd.concat(
-            [adata.obsm[f"{args.method}_estimate"],
-             adata.obsm[f"{args.method}_pvals"]], axis=1
+            [adata.obsm[score_key], adata.obsm[padj_key]], axis=1
         )
     else:
-        tf_est, tf_pvals = res
+        tf_est, tf_padj = res
         combined_df = pd.DataFrame(
             {
                 # index is written, so no need for the set names
                 f"{args.method}_estimate": tf_est.iloc[0],
-                f"{args.method}_pvals": tf_pvals.iloc[0],
+                pval_col: tf_padj.iloc[0],
             }
         )
         # sort ascending on the p-values
-        combined_df.sort_values(by=f"{args.method}_pvals", inplace=True)
+        combined_df.sort_values(by=pval_col, inplace=True)
 
     # Save the combined dataframe to a file
-    combined_df.to_csv(args.output + ".tsv", sep="\t")
+    combined_df.to_csv(args.output + ".tsv", sep="	")
 
 # if args.activities_path is specified, generate the activities AnnData
 # and save the AnnData object to the specified path
 if args.activities_path is not None and input_type == "AnnData":
-    acts = dc.get_acts(adata, obsm_key=f"{args.method}_estimate")
+    acts = dc.pp.get_obsm(adata, key=score_key)
     acts.write_h5ad(args.activities_path)
