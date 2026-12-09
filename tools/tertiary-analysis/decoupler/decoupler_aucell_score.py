@@ -135,18 +135,18 @@ def score_genes_aucell_mt(
         )
         gene_set_gene["gene"] = gene_set_gene["gene_id"]
 
-    # run decoupler's run_aucell
-    dc.run_aucell(
+    # run decoupler's aucell; 2.x expects source/target network columns and
+    # stores the scores in obsm["score_aucell"] (1.x: "aucell_estimate")
+    net = gene_set_gene.rename(columns={"gene_set": "source", "gene": "target"})
+    dc.mt.aucell(
         adata,
-        net=gene_set_gene,
-        source="gene_set",
-        target="gene",
-        use_raw=use_raw,
-        min_n=min_n_genes,
+        net=net[["source", "target"]],
+        raw=use_raw,
+        tmin=min_n_genes,
     )
     for gs in gene_set_gene.gene_set.unique():
-        if gs in adata.obsm["aucell_estimate"].keys():
-            adata.obs[f"AUCell_{gs}"] = adata.obsm["aucell_estimate"][gs]
+        if gs in adata.obsm["score_aucell"].keys():
+            adata.obs[f"AUCell_{gs}"] = adata.obsm["score_aucell"][gs]
 
 
 def run_for_genelists(

@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
-<tool id="score_genes_aucell" name="Decoupler AUCell" version="1.4.0+galaxy3" profile="20.05">
+<tool id="score_genes_aucell" name="Decoupler AUCell" version="2.3.1+galaxy0" profile="20.05">
     <description>
         scores cells using the AUCell method for gene sets.
     </description>
     <requirements>
-        <requirement type="package" version="1.4.0">decoupler</requirement>
+        <requirement type="package" version="2.3.1">decoupler-py</requirement>
     </requirements>
     <command>
         python '$__tool_directory__/decoupler_aucell_score.py'
